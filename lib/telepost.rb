@@ -66,7 +66,11 @@ class Telepost
   # @note Raised when message posting fails
   class CantPost < StandardError; end
 
-  attr_reader :client
+  # Underlying Telegram client.
+  # @return [Telegram::Bot::Client] The client used for requests
+  def client
+    @bot
+  end
 
   # Makes a new object. To obtain a token you should talk
   # to the @BotFather in Telegram.

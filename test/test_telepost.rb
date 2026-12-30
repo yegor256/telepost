@@ -13,6 +13,16 @@ require_relative 'test__helper'
 # Copyright:: Copyright (c) 2018-2026 Yegor Bugayenko
 # License:: MIT
 class TelepostTest < Minitest::Test
+  def test_exposes_telegram_client
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/getMe').to_return(body: '{}')
+    tp = Telepost.new('foo')
+    assert_kind_of(Telegram::Bot::Client, tp.client)
+    assert_same(tp.client, tp.client)
+    tp.client.api.get_me
+    assert_requested(:post, 'https://api.telegram.org/botfoo/getMe')
+  end
+
   def test_fake_posting
     tp = Telepost::Fake.new
     tp.run
