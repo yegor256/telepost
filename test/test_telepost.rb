@@ -13,13 +13,35 @@ require_relative 'test__helper'
 # Copyright:: Copyright (c) 2018-2026 Yegor Bugayenko
 # License:: MIT
 class TelepostTest < Minitest::Test
+  MESSAGE = { message_id: 1, date: 0, chat: { id: 42, type: 'private' } }.freeze
+  RESPONSE = { ok: true, result: MESSAGE }.to_json
+  MEDIA_RESPONSE = { ok: true, result: [MESSAGE] }.to_json
+
   def test_exposes_telegram_client
-    WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/getMe').to_return(body: '{}')
+    assert_kind_of(Telegram::Bot::Client, Telepost.new('foo').client)
+  end
+
+  def test_reuses_telegram_client
     tp = Telepost.new('foo')
-    assert_kind_of(Telegram::Bot::Client, tp.client)
     assert_same(tp.client, tp.client)
-    tp.client.api.get_me
+  end
+
+  def test_client_can_make_request
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/getMe').to_return(
+      body: {
+        ok: true,
+        result: {
+          id: 42, is_bot: true, first_name: 'Bot', can_join_groups: true,
+          can_read_all_group_messages: false, supports_guest_queries: false,
+          supports_inline_queries: false, needs_inline_query_location: false,
+          can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false,
+          allows_users_to_create_topics: false, has_topic_sidebar: false, can_manage_bots: false,
+          supports_join_request_queries: false
+        }
+      }.to_json
+    )
+    Telepost.new('foo').client.api.get_me
     assert_requested(:post, 'https://api.telegram.org/botfoo/getMe')
   end
 
@@ -56,7 +78,7 @@ class TelepostTest < Minitest::Test
 
   def test_sends_attachment
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument').to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       file = File.join(dir, 'note.txt')
       File.write(file, 'hi there')
@@ -66,7 +88,7 @@ class TelepostTest < Minitest::Test
 
   def test_sends_attachment_with_io
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botbar/sendDocument').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botbar/sendDocument').to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'data.bin')
       File.write(path, 'x')
@@ -78,7 +100,7 @@ class TelepostTest < Minitest::Test
 
   def test_sends_lone_image_as_photo
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/sendPhoto').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendPhoto').to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       file = File.join(dir, 'chart.png')
       File.write(file, 'png')
@@ -89,7 +111,7 @@ class TelepostTest < Minitest::Test
 
   def test_sends_lone_image_io_as_photo
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botbar/sendPhoto').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botbar/sendPhoto').to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'shot.JPEG')
       File.write(path, 'x')
@@ -118,7 +140,7 @@ class TelepostTest < Minitest::Test
     WebMock.disable_net_connect!
     stub_request(:post, 'https://api.telegram.org/botfoo/sendAnimation')
       .with { |req| req.body.include?('name="animation"') && req.body.include?('look') }
-      .to_return(body: '{}')
+      .to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       file = File.join(dir, 'clip.gif')
       File.write(file, 'GIF89a')
@@ -129,7 +151,7 @@ class TelepostTest < Minitest::Test
 
   def test_sends_gif_io_as_animation
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botbar/sendAnimation').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botbar/sendAnimation').to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'clip.GIF')
       File.write(path, 'GIF89a')
@@ -145,7 +167,7 @@ class TelepostTest < Minitest::Test
     WebMock.disable_net_connect!
     stub_request(:post, 'https://api.telegram.org/botfoo/sendMediaGroup')
       .with { |req| req.body.scan('"type":"document"').size == 2 }
-      .to_return(body: '{}')
+      .to_return(body: MEDIA_RESPONSE)
     Dir.mktmpdir do |dir|
       one = File.join(dir, 'a.gif')
       two = File.join(dir, 'b.GIF')
@@ -160,38 +182,44 @@ class TelepostTest < Minitest::Test
 
   def test_sends_media_group
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/sendMediaGroup').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendMediaGroup').to_return(body: MEDIA_RESPONSE)
     Dir.mktmpdir do |dir|
       one = File.join(dir, 'a.png')
       two = File.join(dir, 'b.jpg')
       File.write(one, 'x')
       File.write(two, 'y')
-      Telepost.new('foo').attach(42, [one, two], caption: 'see album')
+      assert_instance_of(Telegram::Bot::Types::Message, Telepost.new('foo').attach(42, [one, two], caption: 'see album').first)
     end
   end
 
   def test_sends_single_message
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/sendMessage').to_return(body: '{}')
-    Telepost.new('foo').post(42, 'hello!')
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendMessage').to_return(body: RESPONSE)
+    message = Telepost.new('foo').post(42, 'hello!')
+    assert_instance_of(Telegram::Bot::Types::Message, message)
+    assert_equal(42, message.chat.id)
   end
 
   def test_sends_simple_spam
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/bottoken/sendMessage').to_return(body: '{}')
+    stub_request(:post, 'https://api.telegram.org/bottoken/sendMessage').to_return(body: RESPONSE)
     Telepost.new('token', chats: [42]).spam('hey!')
   end
 
   def test_listens
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botxx/getUpdates').to_return(status: 200, body: '{}')
-    tp = Telepost.new('xx')
-    t =
-      Thread.new do
-        tp.run { |_chat, _msg| Thread.pass }
-      end
-    t.terminate
-    t.join
+    stub_request(
+      :post,
+      'https://api.telegram.org/botxx/getUpdates'
+    ).to_return(
+      body: { ok: true, result: [{ update_id: 1, message: MESSAGE.merge(text: 'hello!') }] }.to_json
+    )
+    received = nil
+    Telepost.new('xx').run do |chat, text|
+      received = [chat, text]
+      break
+    end
+    assert_equal([42, 'hello!'], received)
   end
 
   def test_skips_nil_message_when_listening
