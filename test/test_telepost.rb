@@ -17,6 +17,34 @@ class TelepostTest < Minitest::Test
   RESPONSE = { ok: true, result: MESSAGE }.to_json
   MEDIA_RESPONSE = { ok: true, result: [MESSAGE] }.to_json
 
+  def test_exposes_telegram_client
+    assert_kind_of(Telegram::Bot::Client, Telepost.new('foo').client)
+  end
+
+  def test_reuses_telegram_client
+    tp = Telepost.new('foo')
+    assert_same(tp.client, tp.client)
+  end
+
+  def test_client_can_make_request
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/getMe').to_return(
+      body: {
+        ok: true,
+        result: {
+          id: 42, is_bot: true, first_name: 'Bot', can_join_groups: true,
+          can_read_all_group_messages: false, supports_guest_queries: false,
+          supports_inline_queries: false, needs_inline_query_location: false,
+          can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false,
+          allows_users_to_create_topics: false, has_topic_sidebar: false, can_manage_bots: false,
+          supports_join_request_queries: false
+        }
+      }.to_json
+    )
+    Telepost.new('foo').client.api.get_me
+    assert_requested(:post, 'https://api.telegram.org/botfoo/getMe')
+  end
+
   def test_fake_posting
     tp = Telepost::Fake.new
     tp.run
