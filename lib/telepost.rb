@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MIT
 
 require 'telegram/bot'
+require 'tempfile'
 
 # Telepost is a simple gateway to Telegram, which can post messages and
 # respond to primitive requests:
@@ -129,10 +130,11 @@ class Telepost
 
   # Attach a file to the chat. The file argument can either be a
   # path (String) or an open IO/File. The filename shown in Telegram
-  # comes from the basename of the path. A file with an image
-  # extension goes out as a photo via +sendPhoto+, so Telegram shows
-  # it inline. GIFs use +sendAnimation+, and everything else goes out
-  # as a document via +sendDocument+.
+  # comes from the basename of the path. Pathless streams are copied
+  # to a temporary file until EOF and sent as documents named
+  # +attachment+. A file with an image extension goes out as a photo
+  # via +sendPhoto+, so Telegram shows it inline. GIFs use +sendAnimation+,
+  # and everything else goes out as a document via +sendDocument+.
   #
   # When +file+ is an +Array+, all of its items are posted as a single
   # grouped message (a Telegram "album") via +sendMediaGroup+. Items
@@ -147,8 +149,9 @@ class Telepost
   # @param parse_mode [String] Parse mode used for the caption
   # @return [Telegram::Bot::Types::Message] The sent message object
   def attach(chat, file, caption: nil, parse_mode: 'Markdown')
-    return album(chat, file, caption:, parse_mode:) if file.is_a?(Array)
-    io = upload(file)
+    staged = []
+    return album(chat, file, staged, caption:, parse_mode:) if file.is_a?(Array)
+    io = upload(file, staged)
     if extension(file) == '.gif'
       @bot.api.send_animation(chat_id: chat, animation: io, caption:, parse_mode:)
     elsif photo?(file)
@@ -157,6 +160,7 @@ class Telepost
       @bot.api.send_document(chat_id: chat, document: io, caption:, parse_mode:)
     end
   ensure
+    staged.each(&:close!)
     io.close if file.is_a?(String) && io.respond_to?(:close)
   end
 
@@ -164,12 +168,12 @@ class Telepost
 
   private
 
-  def album(chat, files, caption: nil, parse_mode: 'Markdown')
+  def album(chat, files, staged, caption: nil, parse_mode: 'Markdown')
     opened = []
     params = { chat_id: chat }
     params[:media] =
       files.each_with_index.map do |file, idx|
-        io = upload(file)
+        io = upload(file, staged)
         opened << io if file.is_a?(String)
         params[:"file#{idx}"] = io
         attrs = { media: "attach://file#{idx}" }
@@ -184,9 +188,14 @@ class Telepost
     opened.each(&:close)
   end
 
-  def upload(file)
-    return file unless file.is_a?(String)
-    Faraday::UploadIO.new(file, 'application/octet-stream', File.basename(file))
+  def upload(file, staged)
+    return Faraday::UploadIO.new(file, 'application/octet-stream', File.basename(file)) if file.is_a?(String)
+    return file if path(file)
+    temp = Tempfile.new('telepost', binmode: true)
+    staged << temp
+    IO.copy_stream(file, temp)
+    temp.rewind
+    Faraday::UploadIO.new(temp, 'application/octet-stream', 'attachment')
   end
 
   def klass(file)
@@ -198,6 +207,11 @@ class Telepost
   end
 
   def extension(file)
-    File.extname(file.is_a?(String) ? file : file.path).downcase
+    File.extname(path(file).to_s).downcase
+  end
+
+  def path(file)
+    return file if file.is_a?(String)
+    file.path if file.respond_to?(:path)
   end
 end
