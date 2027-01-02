@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2018-2026 Yegor Bugayenko
 # SPDX-License-Identifier: MIT
 
+require 'stringio'
 require 'tmpdir'
 require 'yaml'
 require_relative '../lib/telepost'
@@ -50,12 +51,15 @@ class TelepostTest < Minitest::Test
 
   def test_sends_attachment
     WebMock.disable_net_connect!
-    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument').to_return(body: RESPONSE)
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument')
+      .with { |req| req.body.include?('name="document"; filename="note.txt"') && req.body.include?('hi there') }
+      .to_return(body: RESPONSE)
     Dir.mktmpdir do |dir|
       file = File.join(dir, 'note.txt')
       File.write(file, 'hi there')
       Telepost.new('foo').attach(42, file, caption: 'see attached')
     end
+    assert_requested(:post, 'https://api.telegram.org/botfoo/sendDocument')
   end
 
   def test_sends_attachment_with_io
@@ -68,6 +72,70 @@ class TelepostTest < Minitest::Test
         Telepost.new('bar').attach(7, io)
       end
     end
+  end
+
+  def test_sends_pipe_as_document
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument')
+      .with { |req| req.body.include?('name="document"; filename="attachment"') && req.body.include?("pipe\x00bytes") }
+      .to_return(body: RESPONSE)
+    IO.pipe do |reader, writer|
+      writer.write("pipe\x00bytes")
+      writer.close
+      Telepost.new('foo').attach(42, reader)
+      refute_predicate(reader, :closed?, 'caller owns the pipe')
+    end
+    assert_requested(:post, 'https://api.telegram.org/botfoo/sendDocument')
+  end
+
+  def test_sends_string_io_as_document
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendDocument')
+      .with { |req| req.body.include?('name="document"; filename="attachment"') && req.body.include?('stream bytes') }
+      .to_return(body: RESPONSE)
+    stream = StringIO.new('stream bytes')
+    Telepost.new('foo').attach(42, stream)
+    refute_predicate(stream, :closed?, 'caller owns the stream')
+    assert_requested(:post, 'https://api.telegram.org/botfoo/sendDocument')
+  end
+
+  def test_sends_pathless_album_as_documents
+    WebMock.disable_net_connect!
+    stub_request(:post, 'https://api.telegram.org/botfoo/sendMediaGroup')
+      .with { |req| req.body.scan('"type":"document"').size == 2 && req.body.include?('first bytes') && req.body.include?('second bytes') }
+      .to_return(body: MEDIA_RESPONSE)
+    streams = [StringIO.new('first bytes'), StringIO.new('second bytes')]
+    Telepost.new('foo').attach(42, streams)
+    assert(streams.none?(&:closed?), 'caller owns both streams')
+    assert_requested(:post, 'https://api.telegram.org/botfoo/sendMediaGroup')
+  end
+
+  def test_cleans_up_chunked_upload
+    stream = StringIO.new('x' * 131_072)
+    stream.define_singleton_method(:read) { |length, *args| super(length, *args) }
+    api = Object.new
+    api.define_singleton_method(:send_document) { |document:, **| [document.io, document.local_path, document.io.size] }
+    tp = Telepost.new('foo')
+    tp.instance_variable_set(:@bot, Struct.new(:api).new(api))
+    staged, path, length = tp.attach(42, stream)
+    assert_equal(131_072, length)
+    assert_predicate(staged, :closed?)
+    refute_path_exists(path)
+  end
+
+  def test_removes_staged_album_after_upload_failure
+    streams = [StringIO.new('one'), StringIO.new('two')]
+    staged = []
+    api = Object.new
+    api.define_singleton_method(:send_media_group) do |file0:, file1:, **|
+      staged.push(file0, file1)
+      raise(IOError, 'failed upload')
+    end
+    tp = Telepost.new('foo')
+    tp.instance_variable_set(:@bot, Struct.new(:api).new(api))
+    assert_raises(IOError) { tp.attach(42, streams) }
+    assert_equal([true, true], staged.map { |upload| upload.io.closed? })
+    refute(staged.any? { |upload| File.exist?(upload.local_path) })
   end
 
   def test_sends_lone_image_as_photo
